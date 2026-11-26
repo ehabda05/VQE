@@ -1,0 +1,73 @@
+from dataclasses import dataclass
+from typing import List, Tuple
+
+
+# Atomic representation of a molecule
+@dataclass
+class Atom:
+    symbol: str
+    position: Tuple[float, float, float]
+
+# Molecular representation
+@dataclass
+class Molecule:
+    name: str
+    atoms: List[Atom]
+    charge: int = 0
+    spin: int = 0
+    basis: str = "sto3g"
+
+    def to_pyscf_string(self) -> str:
+        return "; ".join(
+            f"{atom.symbol} "
+            f"{atom.position[0]} "
+            f"{atom.position[1]} "
+            f"{atom.position[2]}"
+            for atom in self.atoms
+        )
+
+# Define specific molecules
+h2 = Molecule(
+    name="H2",
+    atoms=[
+        Atom("H", (0.0, 0.0, 0.0)),
+        Atom("H", (0.0, 0.0, 0.735)),
+    ],
+    charge=0,
+    spin=0,
+    basis="sto3g",
+)
+
+h2o = Molecule(
+    name="H2O",
+    atoms=[
+        Atom("O", (0.0, 0.0, 0.0)),
+        Atom("H", (0.0, 0.0, 0.957)),
+        Atom("H", (0.0, 0.957, 0.0)),
+    ],
+    charge=0,
+    spin=0,
+    basis="sto3g",
+)
+
+lih = Molecule(
+    name="LiH",
+    atoms=[
+        Atom("Li", (0.0, 0.0, 0.0)),
+        Atom("H", (0.0, 0.0, 1.6)),
+    ],
+    charge=0,
+    spin=0,
+    basis="sto3g",
+)
+
+n2 = Molecule(
+    name="N2",
+    atoms=[
+        Atom("N", (0.0, 0.0, 0.0)),
+        Atom("N", (0.0, 0.0, 1.10))
+    ],
+    charge=0,
+    spin=0,
+    basis="sto3g"
+)
