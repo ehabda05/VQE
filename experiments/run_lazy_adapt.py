@@ -1,0 +1,56 @@
+import argparse
+import os
+
+# Single-threaded linear algebra, so every run gives bit-identical results
+for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(variable, "1")
+
+import numpy as np
+from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
+from algorithms.noisy_estimator import NoisyEstimator
+from molecules.problem import prepare_lazy_adapt_problem
+from molecules import MOLECULES
+
+
+# Read the molecule name and the noise settings from command line arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("molecule", choices=MOLECULES.keys())
+parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--noise", type=float, default=1e-4, help="standard deviation of every estimate (Ha)")
+parser.add_argument("--cnot_error", type=float, default=0.0, help="depolarizing error per CNOT, e.g. 3e-4")
+parser.add_argument("--readout_error", type=float, default=0.0, help="bit-flip readout error, e.g. 0.01")
+parser.add_argument("--methods", nargs="+", default=["sweeps", "lazy"], choices=["sweeps", "lazy"])
+args = parser.parse_args()
+
+config = MOLECULES[args.molecule]
+molecule = config["molecule"]
+
+# Prepare the Hamiltonian, Hartree-Fock state, excitation pool and shot model at the molecule's fixed geometry
+problem, q_hamiltonian, hamiltonian, hf_vector, pool, shot_model, exact = prepare_lazy_adapt_problem(
+    molecule=molecule,
+    active_electrons=config["active_electrons"],
+    active_orbitals=config["active_orbitals"],
+    readout_error=args.readout_error
+)
+
+# Run each method with the same noise seed
+for method in args.methods:
+    estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
+                               rng=np.random.default_rng([args.seed, 0, 7]))
+    result = run_lazy_adapt(estimator, pool, exact, method=method)
+
+    shots = estimator.total_shots(shot_model)
+    shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
+
+    # Print the results
+    print(f"\n========== {molecule.name} {method} (seed {args.seed}) ==========")
+    print(f"Spatial Orbitals: {problem.num_spatial_orbitals}")
+    print(f"Particles: {problem.num_particles}")
+    print(f"Qubits: {q_hamiltonian.num_qubits}")
+    print(f"Pool Operators: {len(pool)}")
+    print(f"ADAPT Electronic Energy: {result['energy']}")
+    print(f"Exact Electronic Energy: {exact}")
+    print(f"error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
+          f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
+    print(f"At chemical accuracy: {'yes' if result['error'] < CHEMICAL_ACCURACY else 'no'}")
+    print("========================================")

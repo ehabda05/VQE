@@ -1,0 +1,69 @@
+import argparse
+import os
+
+# Single-threaded linear algebra, so every run gives bit-identical results
+for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
+    os.environ.setdefault(variable, "1")
+
+import numpy as np
+from algorithms.excitation_pool import build_sector_basis, build_sector_hamiltonian, build_hartree_fock_vector, build_gsd_pool, solve_exact_in_sector
+from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
+from algorithms.noisy_estimator import NoisyEstimator
+from algorithms.shot_model import ShotModel
+from molecules.problem import prepare_problem
+from molecules import CURVES
+
+
+# Read the bond-length scan and the noise settings from command line arguments
+parser = argparse.ArgumentParser()
+parser.add_argument("curve", choices=CURVES.keys())
+parser.add_argument("--seed", type=int, default=0)
+parser.add_argument("--noise", type=float, default=1e-4, help="standard deviation of every estimate (Ha)")
+parser.add_argument("--cnot_error", type=float, default=0.0, help="depolarizing error per CNOT, e.g. 3e-4")
+parser.add_argument("--readout_error", type=float, default=0.0, help="bit-flip readout error, e.g. 0.01")
+parser.add_argument("--methods", nargs="+", default=["sweeps", "lazy"], choices=["sweeps", "lazy"])
+parser.add_argument("--jitter", type=float, default=0.03, help="random shift of each bond length per seed (Angstrom)")
+args = parser.parse_args()
+
+config = CURVES[args.curve]
+
+# Shift the bond lengths slightly per seed so different seeds see different geometries
+jitter_rng = np.random.default_rng(1000 + args.seed)
+bond_lengths = [round(d + jitter_rng.uniform(-args.jitter, args.jitter), 4) for d in config["bond_lengths"]]
+
+# Prepare the Hamiltonian, Hartree-Fock state, excitation pool and shot model at every bond length
+points = []
+for distance in bond_lengths:
+    problem, mapper, q_hamiltonian, _ = prepare_problem(
+        molecule=config["builder"](distance),
+        active_electrons=config["active_electrons"],
+        active_orbitals=config["active_orbitals"]
+    )
+    sector = build_sector_basis(problem)
+    hamiltonian = build_sector_hamiltonian(q_hamiltonian, sector)
+    hf_vector = build_hartree_fock_vector(problem, sector)
+    pool = build_gsd_pool(problem, mapper, sector)
+    shot_model = ShotModel(q_hamiltonian, pool, readout_error=args.readout_error)
+    points.append((distance, hamiltonian, hf_vector, pool, shot_model, solve_exact_in_sector(hamiltonian)))
+
+# Run each method on every bond length, with the same noise seed per point for every method
+for method in args.methods:
+    print(f"\n========== {args.curve.upper()} {method} (seed {args.seed}) ==========")
+    total_shots, solved = 0.0, 0
+
+    for i, (distance, hamiltonian, hf_vector, pool, shot_model, exact) in enumerate(points):
+        estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
+                                   rng=np.random.default_rng([args.seed, i, 7]))
+        result = run_lazy_adapt(estimator, pool, exact, method=method)
+
+        shots = estimator.total_shots(shot_model)
+        shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
+        total_shots += shots
+        solved += result["error"] < CHEMICAL_ACCURACY
+
+        print(f"R = {distance:.4f} A  error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
+              f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
+
+    print(f"Total shots: {total_shots:.3e}")
+    print(f"Points at chemical accuracy: {solved}/{len(points)}")
+    print("========================================")

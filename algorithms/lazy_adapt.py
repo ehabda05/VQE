@@ -1,0 +1,153 @@
+import numpy as np
+from algorithms.coordinate_solver import solve_single_angle, sweep_all_angles
+from algorithms.noisy_estimator import exact_energy, prepare_state
+
+
+CHEMICAL_ACCURACY = 1.6e-3  # Hartree
+
+
+# Measures pool gradients lazily: re-measure the operators with the largest stale gradients in batches,
+# and stop once the best fresh gradient beats the next stale one by the margin
+def lazy_pool_screen(estimator, vector, pool, stale_gradients, excitations, batch_size, margin):
+    order = list(np.argsort(-stale_gradients))
+    fresh = {}
+    position = 0
+
+    while position < len(pool):
+        batch = order[position:position + batch_size]
+        for j, value in zip(batch, np.abs(estimator.estimate_pool_gradients(vector, pool, batch, excitations))):
+            fresh[j] = value
+            stale_gradients[j] = value
+        position += batch_size
+        next_stale = stale_gradients[order[position]] if position < len(pool) else 0.0
+        if max(fresh.values()) >= margin * next_stale:
+            break
+
+    return fresh
+
+# Gauss-Southwell step: the steepest pool direction is already in the ansatz, so re-solve that angle
+# instead of appending a duplicate, plus every other in-ansatz operator whose measured gradient is above tolerance
+def gauss_southwell_step(estimator, excitations, angles, energy, best, measured, pool, gains, gradient_tolerance):
+    latest_copy = {id(excitation): i for i, excitation in enumerate(excitations)}
+
+    new_angles, new_energy, gain = solve_single_angle(estimator, excitations, angles, latest_copy[id(pool[best])], energy)
+    if gain > 0:
+        angles, energy = new_angles, new_energy
+        if gains is not None:
+            gains[latest_copy[id(pool[best])]] = gain
+
+    for j, value in sorted(measured.items(), key=lambda item: -item[1]):
+        if j == best or value < gradient_tolerance or id(pool[j]) not in latest_copy:
+            continue
+        index = latest_copy[id(pool[j])]
+        new_angles, new_energy, gain = solve_single_angle(estimator, excitations, angles, index, energy)
+        if gain > 0:
+            angles, energy = new_angles, new_energy
+            if gains is not None:
+                gains[index] = gain
+
+    return angles, energy
+
+# Lazy coordinate sweeps: solve the new angle, then revisit old angles in order of their last gain (stale gain)
+# until the next stale gain is below the revisit threshold; a full sweep every full_sweep_every additions
+def lazy_reoptimize(estimator, excitations, angles, energy, gains, full_sweep_every, revisit_threshold, min_revisits, sweep_tolerance):
+    num_ops = len(excitations)
+    angles, energy, new_gain = solve_single_angle(estimator, excitations, angles, num_ops - 1, energy)
+    gains.append(new_gain)
+
+    if num_ops % full_sweep_every == 0:
+        return sweep_all_angles(estimator, excitations, angles, energy, tolerance=sweep_tolerance, gains=gains)
+
+    stale_gains = np.array(gains[:-1])
+    for rank, index in enumerate(np.argsort(-stale_gains)):
+        if gains[index] < revisit_threshold and rank >= min_revisits:
+            break
+        angles, energy, gains[index] = solve_single_angle(estimator, excitations, angles, int(index), energy)
+
+    angles, energy, gains[-1] = solve_single_angle(estimator, excitations, angles, num_ops - 1, energy)
+
+    return angles, energy
+
+# Runs ADAPT-VQE with exact one-angle solves.
+# method="lazy": lazy coordinate sweeps + lazy pool screening (the final configuration)
+# method="sweeps": full sweeps over all angles after every addition and a full pool screen every step (baseline)
+# Both use the practical stop (largest pool gradient below gradient_tolerance) and the Gauss-Southwell duplicate fix.
+def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient_tolerance=2e-3, max_operators=80,
+                   full_sweep_every=5, revisit_factor=0.5, min_revisits=3, pool_batch_size=10, pool_margin=1.5,
+                   pool_refresh_every=5):
+    lazy = method == "lazy"
+    excitations, angles = [], np.zeros(0)
+    energy = exact_energy(estimator.hamiltonian, [], [], estimator.hf_vector)
+    gains = [] if lazy else None
+    stale_gradients = None
+    num_additions = 0
+    confirm_with_full_screen = False
+    stop_confirmed = False
+    last_gauss_southwell = None
+    ca_checkpoint, ops_at_ca = None, None
+
+    sweep_tolerance = max(1e-6, 2 * estimator.noise)
+    revisit_threshold = max(1e-6, revisit_factor * estimator.noise)
+
+    while True:
+        # Bookkeeping only (not used for any decision): the cost when the true error first drops below chemical accuracy
+        if excitations and ca_checkpoint is None and \
+                exact_energy(estimator.hamiltonian, excitations, angles, estimator.hf_vector) - exact_ground_energy < CHEMICAL_ACCURACY:
+            ca_checkpoint, ops_at_ca = estimator.checkpoint(), len(excitations)
+
+        vector = prepare_state(excitations, angles, estimator.hf_vector)
+        full_screen = not lazy or stale_gradients is None or num_additions % pool_refresh_every == 0 or confirm_with_full_screen
+
+        if full_screen:
+            gradients = np.abs(estimator.estimate_pool_gradients(vector, pool, range(len(pool)), excitations))
+            stale_gradients = gradients.copy()
+            measured = dict(enumerate(gradients))
+            best = int(np.argmax(gradients))
+        else:
+            measured = lazy_pool_screen(estimator, vector, pool, stale_gradients, excitations, pool_batch_size, pool_margin)
+            best = int(max(measured, key=measured.get))
+            if measured[best] < gradient_tolerance:
+                # The lazy estimate says converged: confirm with a full screen before stopping
+                confirm_with_full_screen = True
+                continue
+
+        confirm_with_full_screen = False
+
+        # Practical stop: the largest pool gradient is below tolerance (lazy runs confirm once more with a full screen)
+        if measured[best] < gradient_tolerance or len(excitations) >= max_operators:
+            if lazy and excitations and not stop_confirmed:
+                stop_confirmed = True
+                confirm_with_full_screen = True
+                continue
+            break
+
+        stop_confirmed = False
+
+        # Gauss-Southwell duplicate fix: append a copy only if the same operator tops the screen twice in a row
+        if any(excitation is pool[best] for excitation in excitations) and last_gauss_southwell is not pool[best]:
+            last_gauss_southwell = pool[best]
+            angles, energy = gauss_southwell_step(estimator, excitations, angles, energy, best, measured, pool, gains, gradient_tolerance)
+            continue
+
+        last_gauss_southwell = None
+        excitations = excitations + [pool[best]]
+        angles = np.append(angles, 0.0)
+        num_additions += 1
+
+        if lazy:
+            angles, energy = lazy_reoptimize(estimator, excitations, angles, energy, gains, full_sweep_every,
+                                             revisit_threshold, min_revisits, sweep_tolerance)
+        else:
+            new_first = [len(excitations) - 1] + list(range(len(excitations) - 2, -1, -1))
+            angles, energy = sweep_all_angles(estimator, excitations, angles, energy, tolerance=sweep_tolerance, order=new_first)
+
+    final_energy = exact_energy(estimator.hamiltonian, excitations, angles, estimator.hf_vector)
+
+    return {
+        "excitations": excitations,
+        "angles": angles,
+        "energy": final_energy,
+        "error": final_energy - exact_ground_energy,
+        "ca_checkpoint": ca_checkpoint,
+        "ops_at_ca": ops_at_ca,
+    }

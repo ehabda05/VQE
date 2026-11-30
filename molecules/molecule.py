@@ -71,3 +71,53 @@ n2 = Molecule(
     spin=0,
     basis="sto3g"
 )
+
+# Builds a linear chain of hydrogen atoms with equal spacing (in Angstrom)
+def build_hydrogen_chain(num_atoms, distance):
+    return Molecule(
+        name=f"H{num_atoms}",
+        atoms=[Atom("H", (0.0, 0.0, i * distance)) for i in range(num_atoms)],
+        charge=0,
+        spin=0,
+        basis="sto3g",
+    )
+
+# Builds LiH at a given bond length
+def build_lih(distance):
+    return Molecule(
+        name="LiH",
+        atoms=[
+            Atom("Li", (0.0, 0.0, 0.0)),
+            Atom("H", (0.0, 0.0, distance)),
+        ],
+        charge=0,
+        spin=0,
+        basis="sto3g",
+    )
+
+# Builds N2 at a given bond length
+def build_n2(distance):
+    return Molecule(
+        name="N2",
+        atoms=[
+            Atom("N", (0.0, 0.0, 0.0)),
+            Atom("N", (0.0, 0.0, distance)),
+        ],
+        charge=0,
+        spin=0,
+        basis="sto3g",
+    )
+
+# Builds linear H-Be-H with both Be-H bonds at the given length
+def build_beh2(distance):
+    return Molecule(
+        name="BeH2",
+        atoms=[
+            Atom("H", (0.0, 0.0, -distance)),
+            Atom("Be", (0.0, 0.0, 0.0)),
+            Atom("H", (0.0, 0.0, distance)),
+        ],
+        charge=0,
+        spin=0,
+        basis="sto3g",
+    )
