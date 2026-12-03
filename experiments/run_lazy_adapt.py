@@ -4,7 +4,7 @@ import os
 # Single-threaded linear algebra, so every run gives bit-identical results
 for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(variable, "1")
-
+from utils.output_writer import build_output_path, save_console_output, save_results_csv
 import numpy as np
 from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
 from algorithms.noisy_estimator import NoisyEstimator
@@ -25,6 +25,10 @@ args = parser.parse_args()
 config = MOLECULES[args.molecule]
 molecule = config["molecule"]
 
+# Save everything printed from here on to the outputs folder as well
+output_path = build_output_path("run_lazy_adapt", args.molecule)
+save_console_output(output_path)
+
 # Prepare the Hamiltonian, Hartree-Fock state, excitation pool and shot model at the molecule's fixed geometry
 problem, q_hamiltonian, hamiltonian, hf_vector, pool, shot_model, exact = prepare_lazy_adapt_problem(
     molecule=molecule,
@@ -32,6 +36,8 @@ problem, q_hamiltonian, hamiltonian, hf_vector, pool, shot_model, exact = prepar
     active_orbitals=config["active_orbitals"],
     readout_error=args.readout_error
 )
+
+rows = []
 
 # Run each method with the same noise seed
 for method in args.methods:
@@ -54,3 +60,24 @@ for method in args.methods:
           f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
     print(f"At chemical accuracy: {'yes' if result['error'] < CHEMICAL_ACCURACY else 'no'}")
     print("========================================")
+    rows.append({
+        "molecule": molecule.name,
+        "method": method,
+        "seed": args.seed,
+        "noise": args.noise,
+        "cnot_error": args.cnot_error,
+        "readout_error": args.readout_error,
+        "qubits": q_hamiltonian.num_qubits,
+        "pool_operators": len(pool),
+        "adapt_energy": result["energy"],
+        "exact_energy": exact,
+        "error": result["error"],
+        "operators": len(result["excitations"]),
+        "shots": shots,
+        "shots_to_chemical_accuracy": shots_to_ca,
+        "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY
+    })
+
+# Save one row per method as a CSV file
+save_results_csv(output_path, rows)
+print(f"Results saved to {output_path}.txt and .csv")

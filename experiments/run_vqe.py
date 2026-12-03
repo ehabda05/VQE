@@ -1,4 +1,5 @@
 import argparse
+from utils.output_writer import build_output_path, save_console_output, save_results_csv
 from qiskit_algorithms.optimizers import SLSQP
 from algorithms.exact_solver import solve_exact
 from algorithms.vqe import run_vqe
@@ -13,6 +14,10 @@ args = parser.parse_args()
 
 config = MOLECULES[args.molecule]
 molecule = config["molecule"]
+
+# Save everything printed from here on to the outputs folder as well
+output_path = build_output_path("run_vqe", args.molecule)
+save_console_output(output_path)
 
 # Prepare the problem, mapper, qubit Hamiltonian, and ansatz for the specified molecule and active space configuration
 problem, mapper, q_hamiltonian, ansatz = prepare_problem(
@@ -53,3 +58,18 @@ print(f"Exact Electronic Energy: {exact_energy}")
 print(f"Error: {abs(vqe_energy - exact_energy):.3e} Ha")
 print(f"Evaluations: {len(energies)}")
 print("========================================")
+
+# Save the results and the energy at every evaluation as CSV files
+save_results_csv(output_path, [{
+    "molecule": molecule.name,
+    "spatial_orbitals": problem.num_spatial_orbitals,
+    "particles": problem.num_particles,
+    "qubits": q_hamiltonian.num_qubits,
+    "ansatz_parameters": ansatz.num_parameters,
+    "vqe_energy": vqe_energy,
+    "exact_energy": exact_energy,
+    "error": abs(vqe_energy - exact_energy),
+    "evaluations": len(energies)
+}])
+save_results_csv(output_path, [{"evaluation": i, "energy": energy} for i, energy in enumerate(energies)], suffix="_energies")
+print(f"Results saved to {output_path}.txt and .csv")

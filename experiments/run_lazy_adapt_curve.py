@@ -4,7 +4,7 @@ import os
 # Single-threaded linear algebra, so every run gives bit-identical results
 for variable in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):
     os.environ.setdefault(variable, "1")
-
+from utils.output_writer import build_output_path, save_console_output, save_results_csv
 import numpy as np
 from algorithms.excitation_pool import build_sector_basis, build_sector_hamiltonian, build_hartree_fock_vector, build_gsd_pool, solve_exact_in_sector
 from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
@@ -27,6 +27,10 @@ args = parser.parse_args()
 
 config = CURVES[args.curve]
 
+# Save everything printed from here on to the outputs folder as well
+output_path = build_output_path("run_lazy_adapt_curve", args.curve)
+save_console_output(output_path)
+
 # Shift the bond lengths slightly per seed so different seeds see different geometries
 jitter_rng = np.random.default_rng(1000 + args.seed)
 bond_lengths = [round(d + jitter_rng.uniform(-args.jitter, args.jitter), 4) for d in config["bond_lengths"]]
@@ -46,6 +50,8 @@ for distance in bond_lengths:
     shot_model = ShotModel(q_hamiltonian, pool, readout_error=args.readout_error)
     points.append((distance, hamiltonian, hf_vector, pool, shot_model, solve_exact_in_sector(hamiltonian)))
 
+rows = []
+
 # Run each method on every bond length, with the same noise seed per point for every method
 for method in args.methods:
     print(f"\n========== {args.curve.upper()} {method} (seed {args.seed}) ==========")
@@ -63,7 +69,27 @@ for method in args.methods:
 
         print(f"R = {distance:.4f} A  error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
               f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
+        rows.append({
+            "curve": args.curve,
+            "method": method,
+            "seed": args.seed,
+            "noise": args.noise,
+            "cnot_error": args.cnot_error,
+            "readout_error": args.readout_error,
+            "bond_length": distance,
+            "adapt_energy": result["energy"],
+            "exact_energy": exact,
+            "error": result["error"],
+            "operators": len(result["excitations"]),
+            "shots": shots,
+            "shots_to_chemical_accuracy": shots_to_ca,
+            "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY
+        })
 
     print(f"Total shots: {total_shots:.3e}")
     print(f"Points at chemical accuracy: {solved}/{len(points)}")
     print("========================================")
+
+# Save one row per method and bond length as a CSV file
+save_results_csv(output_path, rows)
+print(f"Results saved to {output_path}.txt and .csv")
