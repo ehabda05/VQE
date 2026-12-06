@@ -1,3 +1,4 @@
+import math
 from dataclasses import dataclass
 from typing import List, Tuple
 
@@ -116,6 +117,21 @@ def build_beh2(distance):
             Atom("H", (0.0, 0.0, -distance)),
             Atom("Be", (0.0, 0.0, 0.0)),
             Atom("H", (0.0, 0.0, distance)),
+        ],
+        charge=0,
+        spin=0,
+        basis="sto3g",
+    )
+
+# Builds H2O with both O-H bonds at the given length and the equilibrium angle of 104.5 degrees
+def build_h2o(distance, angle=104.5):
+    half_angle = math.radians(angle / 2)
+    return Molecule(
+        name="H2O",
+        atoms=[
+            Atom("O", (0.0, 0.0, 0.0)),
+            Atom("H", (0.0, distance * math.sin(half_angle), distance * math.cos(half_angle))),
+            Atom("H", (0.0, -distance * math.sin(half_angle), distance * math.cos(half_angle))),
         ],
         charge=0,
         spin=0,

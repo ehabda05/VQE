@@ -1,5 +1,5 @@
 from .molecule import h2o, h2, n2, lih
-from .molecule import build_hydrogen_chain, build_lih, build_n2, build_beh2
+from .molecule import build_hydrogen_chain, build_lih, build_n2, build_beh2, build_h2o
 
 
 # List of molecules with their corresponding active space configurations
@@ -20,6 +20,8 @@ CURVES = {
            "active_electrons": None, "active_orbitals": None},
     "beh2": {"builder": build_beh2, "bond_lengths": [1.0, 1.3, 1.6, 1.9, 2.2, 2.5, 2.8],
              "active_electrons": 4, "active_orbitals": 6},
+    "h2o": {"builder": build_h2o, "bond_lengths": [0.8, 1.0, 1.2, 1.4, 1.6, 1.8, 2.0],
+            "active_electrons": 8, "active_orbitals": 6},
     "n2": {"builder": build_n2, "bond_lengths": [0.9, 1.1, 1.3, 1.5, 1.7, 1.9, 2.1],
            "active_electrons": 6, "active_orbitals": 6}
 }

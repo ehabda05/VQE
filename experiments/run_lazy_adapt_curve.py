@@ -22,6 +22,11 @@ parser.add_argument("--noise", type=float, default=1e-4, help="standard deviatio
 parser.add_argument("--cnot_error", type=float, default=0.0, help="depolarizing error per CNOT, e.g. 3e-4")
 parser.add_argument("--readout_error", type=float, default=0.0, help="bit-flip readout error, e.g. 0.01")
 parser.add_argument("--methods", nargs="+", default=["sweeps", "lazy"], choices=["sweeps", "lazy"])
+parser.add_argument("--max_operators", type=int, default=80, help="stop ADAPT after this many operators")
+parser.add_argument("--gradient_tolerance", type=float, default=2e-3, help="stop ADAPT when the largest pool gradient is below this")
+parser.add_argument("--confirm_methods", nargs="*", default=["lazy"], choices=["sweeps", "lazy"],
+                    help="methods that re-measure the chosen operator's gradient before adding it (winner's-curse check)")
+parser.add_argument("--tail_sweeps", action="store_true", help="lazy: switch to full pool screens and full sweeps once gradients are small")
 parser.add_argument("--jitter", type=float, default=0.03, help="random shift of each bond length per seed (Angstrom)")
 args = parser.parse_args()
 
@@ -60,7 +65,9 @@ for method in args.methods:
     for i, (distance, hamiltonian, hf_vector, pool, shot_model, exact) in enumerate(points):
         estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
                                    rng=np.random.default_rng([args.seed, i, 7]))
-        result = run_lazy_adapt(estimator, pool, exact, method=method)
+        result = run_lazy_adapt(estimator, pool, exact, method=method, max_operators=args.max_operators,
+                                gradient_tolerance=args.gradient_tolerance,
+                                confirm_additions=method in args.confirm_methods, tail_sweeps=args.tail_sweeps)
 
         shots = estimator.total_shots(shot_model)
         shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
@@ -76,6 +83,10 @@ for method in args.methods:
             "noise": args.noise,
             "cnot_error": args.cnot_error,
             "readout_error": args.readout_error,
+            "max_operators": args.max_operators,
+            "gradient_tolerance": args.gradient_tolerance,
+            "confirm_additions": method in args.confirm_methods,
+            "tail_sweeps": args.tail_sweeps and method == "lazy",
             "bond_length": distance,
             "adapt_energy": result["energy"],
             "exact_energy": exact,
