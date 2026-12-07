@@ -160,26 +160,26 @@ Three seeds per curve, STO-3G basis, noise 1e-4 Ha per estimate. Hardware noise 
 
 | Curve | Points at chemical accuracy (sweeps / lazy) | Mean operators, lazy | Fewer shots, shot noise | Fewer shots, hardware noise |
 |---|---|---|---|---|
-| H4 | 24/27 / 27/27 | 18.5 | 1.53x / 1.46x | 1.44x / 1.39x |
+| H4 | 24/27 / 27/27 | 18.6 | 1.58x / 1.52x | 1.51x / 1.47x |
 | LiH (all electrons) | 27/27 / 27/27 | 31.0 | 2.55x / 2.51x | 2.56x / 2.51x |
-| BeH2 | 21/21 / 21/21 | 25.1 | 2.14x / 2.08x | 1.92x / 1.87x |
-| H2O | 21/21 / 21/21 | 30.5 | 2.76x / 2.49x | 2.76x / 2.72x |
-| H6 (tolerance 5e-4) | 15/15 / 15/15 | 147.9 | 2.96x / 2.82x | 1.70x / 1.71x |
-| N2 (tolerance 3e-4, tail sweeps) | 21/21 / 21/21 | 83.9 | 1.48x / 1.40x | **0.76x / 0.76x** |
+| BeH2 | 21/21 / 21/21 | 25.1 | 2.14x / 2.05x | 1.92x / 1.86x |
+| H2O | 21/21 / 21/21 | 30.5 | 2.80x / 2.48x | 2.82x / 2.77x |
+| H6 (tolerance 5e-4) | 15/15 / 15/15 | 149.1 | 3.04x / 2.90x | 2.12x / 2.13x |
+| N2 (tolerance 3e-4, tail sweeps) | 21/21 / 21/21 | 90.6 | 1.49x / 1.42x | **1.01x / 1.01x** |
 
-On N2, lazy reaches chemical accuracy 1.9x sooner with shot noise, but under hardware noise it uses about 1.3x **more** shots than sweeps (per seed: 0.55x, 0.94x, 1.60x), almost all at the most stretched bonds (see Limitations). H6 under hardware noise varies a lot between seeds (1.35x to 2.10x), because the cost of the deepest circuits dominates the total.
+On N2 under hardware noise, the two methods use about the same total (1.01x), but this rests on one point: at 1.90 Å in seed 2, lazy grew to 161 operators against 110 for sweeps, and that single point is 68% of lazy's hardware-noise total over all three seeds. Per seed the ratio is 1.91x, 3.67x and 0.52x, and shots to chemical accuracy are 0.52x (lazy worse). With shot noise, lazy reaches chemical accuracy on N2 1.7x sooner. H6 under hardware noise also varies between seeds (1.55x to 2.50x), because the deepest circuits dominate the total.
 
 **Effect of the confirm check on its own.** Giving the baseline the check changes its cost by 3% or less on H4, LiH, BeH2 and H2O. On H6 it matters: against a baseline without the check, lazy's saving was 3.3x (shot noise) and 4.6x (hardware noise) in earlier runs, against 2.9x and 2.2x with the check in the same runs. Without the check, lazy on H6 under hardware noise kept adding operators that only looked useful because of noise and used 1.5x **more** shots than sweeps.
 
-**Effect of the shot model.** The diagonal model understates the cost of gradient screens by 1.6x to 3.2x and overstates the cost of energy estimates by up to 6x. Absolute shot counts therefore change a lot, but lazy's saving moves by 10% or less (largest change: H2O with shot noise, 2.76x to 2.49x).
+**Effect of the shot model.** The diagonal model understates the cost of gradient screens by 1.6x to 3.2x and overstates the cost of energy estimates by up to 6x. Absolute shot counts therefore change a lot, but lazy's saving moves by about 11% at most (largest change: H2O with shot noise, 2.80x to 2.48x).
 
 **Main findings**
-- With shot noise, lazy ADAPT-VQE needs **1.4x to 3.0x fewer shots** than full sweeps with the same confirm check, on six molecules, with the same or better accuracy. Under hardware noise it needs 1.4x to 2.7x fewer on five of them, and more on N2.
+- With shot noise, lazy ADAPT-VQE needs **1.4x to 3.0x fewer shots** than full sweeps with the same confirm check, on six molecules, with the same or better accuracy. Under hardware noise it needs 1.5x to 2.8x fewer on five of them; on N2 it is even overall but unreliable from seed to seed.
 - The saving is largest on the 12-qubit molecules with large pools (LiH, H2O, H6), because a lazy screen skips most of the pool.
 - The confirm check is needed for lazy on H6 under hardware noise.
 
 **Limitations**
-- **Stretched N2 under hardware noise.** One-angle-at-a-time relaxation does not move strongly coupled angles together well, so lazy needs extra operators, and deeper circuits are expensive under gate noise. `--tail_sweeps` helps on N2 but does not close the gap: in the latest runs lazy still uses about 1.3x more shots than the baseline there under hardware noise. It lowers savings on the other molecules, so it is off by default.
+- **Stretched N2 under hardware noise.** One-angle-at-a-time relaxation does not move strongly coupled angles together well, so lazy needs extra operators, and deeper circuits are expensive under gate noise. `--tail_sweeps` helps on N2 but does not make lazy reliable there: in the final runs lazy matches the baseline overall under hardware noise (1.01x), but one stretched point where lazy needed 161 operators against 110 decides the total, and shots to chemical accuracy are 0.52x. It lowers savings on the other molecules, so it is off by default.
 - **Very small problems.** For H2 and LiH at a single geometry (4 and 6 qubits), the pool is so small that lazy screening has nothing to skip, and lazy uses about 1.3x more shots.
 - **Simulator only.** Shot counts come from a noise and measurement model, not from real hardware. The state-dependent model includes the variance added by readout mitigation, but not the way readout flips weaken correlations between jointly measured strings. For a single group this can matter a lot (`ZI - IZ` on `|00>` with 1% flips has variance 0.082; the model gives 0), but an exact check on H4 (3 seeds, hardware noise) changed total shots by 2% and the lazy/sweeps ratio from 1.397x to 1.395x. It also uses each Pauli string's own weight for readout even when a commuting group needs extra gates to measure. Measurement-basis gates are not counted in the circuit fidelity for either method.
 
