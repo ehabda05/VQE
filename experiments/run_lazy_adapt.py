@@ -8,6 +8,8 @@ from utils.output_writer import build_output_path, save_console_output, save_res
 import numpy as np
 from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
 from algorithms.noisy_estimator import NoisyEstimator
+from algorithms.excitation_pool import build_sector_basis
+from algorithms.state_shot_model import StateShotModel
 from molecules.problem import prepare_lazy_adapt_problem
 from molecules import MOLECULES
 
@@ -24,8 +26,15 @@ parser.add_argument("--max_operators", type=int, default=80, help="stop ADAPT af
 parser.add_argument("--gradient_tolerance", type=float, default=2e-3, help="stop ADAPT when the largest pool gradient is below this")
 parser.add_argument("--confirm_methods", nargs="*", default=["lazy"], choices=["sweeps", "lazy"],
                     help="methods that re-measure the chosen operator's gradient before adding it (winner's-curse check)")
+parser.add_argument("--state_variance", action="store_true",
+                    help="also price every estimate with state-dependent group variances (covariances included); slower")
 parser.add_argument("--tail_sweeps", action="store_true", help="lazy: switch to full pool screens and full sweeps once gradients are small")
 args = parser.parse_args()
+
+
+# Formats a shot count, which is None for noiseless runs or when it was not reached or not computed
+def format_shots(shots, missing="n/a"):
+    return f"{shots:.3e}" if shots is not None else missing
 
 config = MOLECULES[args.molecule]
 molecule = config["molecule"]
@@ -42,18 +51,21 @@ problem, q_hamiltonian, hamiltonian, hf_vector, pool, shot_model, exact = prepar
     readout_error=args.readout_error
 )
 
+state_shot_model = StateShotModel(q_hamiltonian, pool, build_sector_basis(problem), args.readout_error) if args.state_variance else None
 rows = []
 
 # Run each method with the same noise seed
 for method in args.methods:
     estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
-                               rng=np.random.default_rng([args.seed, 0, 7]))
+                               rng=np.random.default_rng([args.seed, 0, 7]), state_shot_model=state_shot_model)
     result = run_lazy_adapt(estimator, pool, exact, method=method, max_operators=args.max_operators,
                             gradient_tolerance=args.gradient_tolerance,
                             confirm_additions=method in args.confirm_methods, tail_sweeps=args.tail_sweeps)
 
     shots = estimator.total_shots(shot_model)
     shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
+    state_shots = estimator.total_state_shots()
+    state_shots_to_ca = estimator.total_state_shots(result["ca_checkpoint"]) if result["ca_checkpoint"] else None
 
     # Print the results
     print(f"\n========== {molecule.name} {method} (seed {args.seed}) ==========")
@@ -64,7 +76,10 @@ for method in args.methods:
     print(f"ADAPT Electronic Energy: {result['energy']}")
     print(f"Exact Electronic Energy: {exact}")
     print(f"error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
-          f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
+          f"shots {format_shots(shots)}  shots to CA " + (format_shots(shots_to_ca) if result["ca_checkpoint"] else "not reached"))
+    if state_shots is not None:
+        print(f"State-dependent shots {format_shots(state_shots)}  to CA {format_shots(state_shots_to_ca, 'not reached')}")
+    print(f"Stopped by: {result['stop_reason']}  (confirm measurements: {result['confirm_measurements']})")
     print(f"At chemical accuracy: {'yes' if result['error'] < CHEMICAL_ACCURACY else 'no'}")
     print("========================================")
     rows.append({
@@ -86,7 +101,11 @@ for method in args.methods:
         "operators": len(result["excitations"]),
         "shots": shots,
         "shots_to_chemical_accuracy": shots_to_ca,
-        "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY
+        "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY,
+        "state_shots": state_shots,
+        "state_shots_to_chemical_accuracy": state_shots_to_ca,
+        "stop_reason": result["stop_reason"],
+        "confirm_measurements": result["confirm_measurements"]
     })
 
 # Save one row per method as a CSV file

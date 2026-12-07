@@ -10,6 +10,7 @@ from algorithms.excitation_pool import build_sector_basis, build_sector_hamilton
 from algorithms.lazy_adapt import run_lazy_adapt, CHEMICAL_ACCURACY
 from algorithms.noisy_estimator import NoisyEstimator
 from algorithms.shot_model import ShotModel
+from algorithms.state_shot_model import StateShotModel
 from molecules.problem import prepare_problem
 from molecules import CURVES
 
@@ -27,8 +28,15 @@ parser.add_argument("--gradient_tolerance", type=float, default=2e-3, help="stop
 parser.add_argument("--confirm_methods", nargs="*", default=["lazy"], choices=["sweeps", "lazy"],
                     help="methods that re-measure the chosen operator's gradient before adding it (winner's-curse check)")
 parser.add_argument("--tail_sweeps", action="store_true", help="lazy: switch to full pool screens and full sweeps once gradients are small")
+parser.add_argument("--state_variance", action="store_true",
+                    help="also price every estimate with state-dependent group variances (covariances included); slower")
 parser.add_argument("--jitter", type=float, default=0.03, help="random shift of each bond length per seed (Angstrom)")
 args = parser.parse_args()
+
+
+# Formats a shot count, which is None for noiseless runs or when it was not reached or not computed
+def format_shots(shots, missing="n/a"):
+    return f"{shots:.3e}" if shots is not None else missing
 
 config = CURVES[args.curve]
 
@@ -53,29 +61,35 @@ for distance in bond_lengths:
     hf_vector = build_hartree_fock_vector(problem, sector)
     pool = build_gsd_pool(problem, mapper, sector)
     shot_model = ShotModel(q_hamiltonian, pool, readout_error=args.readout_error)
-    points.append((distance, hamiltonian, hf_vector, pool, shot_model, solve_exact_in_sector(hamiltonian)))
+    state_shot_model = StateShotModel(q_hamiltonian, pool, sector, args.readout_error) if args.state_variance else None
+    points.append((distance, hamiltonian, hf_vector, pool, shot_model, state_shot_model, solve_exact_in_sector(hamiltonian)))
 
 rows = []
 
 # Run each method on every bond length, with the same noise seed per point for every method
 for method in args.methods:
     print(f"\n========== {args.curve.upper()} {method} (seed {args.seed}) ==========")
-    total_shots, solved = 0.0, 0
+    total_shots, total_state_shots, solved = 0.0, 0.0, 0
 
-    for i, (distance, hamiltonian, hf_vector, pool, shot_model, exact) in enumerate(points):
+    for i, (distance, hamiltonian, hf_vector, pool, shot_model, state_shot_model, exact) in enumerate(points):
         estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
-                                   rng=np.random.default_rng([args.seed, i, 7]))
+                                   rng=np.random.default_rng([args.seed, i, 7]), state_shot_model=state_shot_model)
         result = run_lazy_adapt(estimator, pool, exact, method=method, max_operators=args.max_operators,
                                 gradient_tolerance=args.gradient_tolerance,
                                 confirm_additions=method in args.confirm_methods, tail_sweeps=args.tail_sweeps)
 
         shots = estimator.total_shots(shot_model)
         shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
-        total_shots += shots
+        state_shots = estimator.total_state_shots()
+        state_shots_to_ca = estimator.total_state_shots(result["ca_checkpoint"]) if result["ca_checkpoint"] else None
+        total_shots = total_shots + shots if shots is not None else None
+        total_state_shots = total_state_shots + state_shots if state_shots is not None else None
         solved += result["error"] < CHEMICAL_ACCURACY
 
         print(f"R = {distance:.4f} A  error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
-              f"shots {shots:.3e}  shots to CA " + (f"{shots_to_ca:.3e}" if shots_to_ca else "not reached"))
+              f"shots {format_shots(shots)}  shots to CA " + (format_shots(shots_to_ca) if result["ca_checkpoint"] else "not reached") +
+              (f"  state-dependent shots {format_shots(state_shots)}" if state_shots is not None else "") +
+              (f"  stopped by {result['stop_reason']}" if result["stop_reason"] != "gradient_tolerance" else ""))
         rows.append({
             "curve": args.curve,
             "method": method,
@@ -94,10 +108,16 @@ for method in args.methods:
             "operators": len(result["excitations"]),
             "shots": shots,
             "shots_to_chemical_accuracy": shots_to_ca,
-            "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY
+            "chemical_accuracy": result["error"] < CHEMICAL_ACCURACY,
+            "state_shots": state_shots,
+            "state_shots_to_chemical_accuracy": state_shots_to_ca,
+            "stop_reason": result["stop_reason"],
+            "confirm_measurements": result["confirm_measurements"]
         })
 
-    print(f"Total shots: {total_shots:.3e}")
+    print(f"Total shots: {format_shots(total_shots)}")
+    if total_state_shots is not None:
+        print(f"Total state-dependent shots: {format_shots(total_state_shots)}")
     print(f"Points at chemical accuracy: {solved}/{len(points)}")
     print("========================================")
 

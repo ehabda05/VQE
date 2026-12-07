@@ -77,12 +77,13 @@ def confirm_pool_gradient(estimator, vector, pool, best, excitations):
 # method="lazy": lazy coordinate sweeps + lazy pool screening (the final configuration)
 # method="sweeps": full sweeps over all angles after every addition and a full pool screen every step (baseline)
 # Both use the practical stop (largest pool gradient below gradient_tolerance) and the Gauss-Southwell duplicate fix.
-# confirm_additions: re-measure the chosen operator's gradient before adding it, and stop after two rejections in a row
+# confirm_additions: re-measure the chosen operator's gradient before adding it (trying up to max_confirm_tries candidates
+# measured above tolerance), and stop after two rejected steps in a row
 # tail_sweeps (lazy only): once the largest pool gradient is below tail_factor * gradient_tolerance, screen the full pool
 # and run full sweeps after every addition, like the baseline (keeps circuits shorter on strongly correlated cases)
 def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient_tolerance=2e-3, max_operators=80,
                    full_sweep_every=5, revisit_factor=0.5, min_revisits=3, pool_batch_size=10, pool_margin=1.5,
-                   pool_refresh_every=5, confirm_additions=True, tail_sweeps=False, tail_factor=4.0):
+                   pool_refresh_every=5, confirm_additions=True, max_confirm_tries=3, tail_sweeps=False, tail_factor=4.0):
     lazy = method == "lazy"
     excitations, angles = [], np.zeros(0)
     energy = exact_energy(estimator.hamiltonian, [], [], estimator.hf_vector)
@@ -94,6 +95,8 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
     last_gauss_southwell = None
     ca_checkpoint, ops_at_ca = None, None
     num_rejections = 0
+    num_confirm_measurements = 0
+    stop_reason = None
     in_tail = False
 
     sweep_tolerance = max(1e-6, 2 * estimator.noise)
@@ -129,23 +132,37 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
                 stop_confirmed = True
                 confirm_with_full_screen = True
                 continue
+            stop_reason = "max_operators" if len(excitations) >= max_operators else "gradient_tolerance"
             break
 
         stop_confirmed = False
         in_tail = tail_sweeps and measured[best] < tail_factor * gradient_tolerance
 
-        # Winner's-curse check: add a new operator only if a fresh measurement of its gradient is also above tolerance
+        # Winner's-curse check: add a new operator only if a fresh measurement of its gradient is also above tolerance.
+        # If the top candidate is rejected, the next new candidates measured above tolerance are tried in order
+        # (at most max_confirm_tries in total) before the step counts as a rejection
         is_new = not any(excitation is pool[best] for excitation in excitations)
         if confirm_additions and excitations and is_new:
-            fresh_gradient = confirm_pool_gradient(estimator, vector, pool, best, excitations)
-            if stale_gradients is not None:
-                stale_gradients[best] = fresh_gradient
-            if fresh_gradient < gradient_tolerance:
+            in_ansatz = {id(excitation) for excitation in excitations}
+            candidates = [j for j, value in sorted(measured.items(), key=lambda item: -item[1])
+                          if value >= gradient_tolerance and id(pool[j]) not in in_ansatz][:max_confirm_tries]
+            confirmed = None
+            for candidate in candidates:
+                fresh_gradient = confirm_pool_gradient(estimator, vector, pool, candidate, excitations)
+                num_confirm_measurements += 1
+                if stale_gradients is not None:
+                    stale_gradients[candidate] = fresh_gradient
+                if fresh_gradient >= gradient_tolerance:
+                    confirmed = candidate
+                    break
+            if confirmed is None:
                 num_rejections += 1
                 if num_rejections >= 2:
+                    stop_reason = "confirm_rejections"
                     break
                 confirm_with_full_screen = True
                 continue
+            best = confirmed
         num_rejections = 0
 
         # Gauss-Southwell duplicate fix: append a copy only if the same operator tops the screen twice in a row
@@ -179,4 +196,6 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
         "error": final_energy - exact_ground_energy,
         "ca_checkpoint": ca_checkpoint,
         "ops_at_ca": ops_at_ca,
+        "stop_reason": stop_reason,
+        "confirm_measurements": num_confirm_measurements,
     }

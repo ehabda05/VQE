@@ -19,7 +19,7 @@ Under shot noise, both steps are expensive, and both repeat work that has barely
 
 Three safeguards make it reliable under noise:
 - **Gauss-Southwell duplicate fix.** If the steepest pool operator is already in the circuit, re-solve its angle instead of adding a copy.
-- **Confirm before adding.** The top of hundreds of noisy gradients is biased upward (winner's curse). Before adding an operator, its gradient is measured once more, and it is added only if the fresh value is still above the tolerance. ADAPT stops after two rejections in a row.
+- **Confirm before adding.** The top of hundreds of noisy gradients is biased upward (winner's curse). Before adding an operator, its gradient is measured once more, and it is added only if the fresh value is still above the tolerance. If it is rejected, the next new operators that the screen measured above the tolerance are tried in order (up to 3 in total). ADAPT stops after two rejected steps in a row, and the CSV records why each run stopped.
 - **Practical stop.** ADAPT stops when the largest pool gradient is below `--gradient_tolerance`, confirmed with a full screen.
 
 The baseline (`sweeps`) is the same algorithm with a full pool screen and a full sweep over all angles after every addition. This is how ExcitationSolve-style ADAPT works today.
@@ -114,9 +114,12 @@ Each seed shifts every bond length by up to ±0.03 Å (`--jitter`), so different
 | `--max_operators` | `80` | stop after this many operators |
 | `--confirm_methods` | `lazy` | methods that use the confirm-before-adding check. `lazy sweeps` gives it to both; leave it empty to turn it off |
 | `--tail_sweeps` | off | lazy only: full screens and full sweeps once gradients are small |
+| `--state_variance` | off | also price every estimate with state-dependent group variances (see below); slower |
 | `--jitter` | `0.03` | curves only: random shift of each bond length per seed, in Å |
 
-**Noise models.** With only `--noise`, every estimate has shot noise of 1e-4 Ha. With `--cnot_error 3e-4 --readout_error 0.01` ("hardware noise"), the circuit also loses fidelity f = (1 − p)^CNOTs. The result is corrected by rescaling, so each estimate costs 1/f² more shots for the same precision. Deeper circuits cost more.
+**Noise models.** With only `--noise`, every estimate has shot noise of 1e-4 Ha. With `--cnot_error 3e-4 --readout_error 0.01` ("hardware noise"), the circuit also loses fidelity f = (1 − p)^CNOTs. The result is corrected by rescaling, so each estimate costs 1/f² more shots for the same precision. Deeper circuits cost more. `--noise 0` runs noiselessly; shot counts are then reported as `n/a`.
+
+**Shot model.** The shots for each estimate come from commuting Pauli groups with an optimal split of shots between groups. By default, each group's variance is taken as the sum of its squared coefficients (a **diagonal, state-independent estimate**). This is exact for the maximally mixed state, but on a pure state the jointly measured strings are correlated, and the true variance can be higher or lower. `--state_variance` also prices every estimate at the state it was measured on, covariances included, and reports it as `state_shots`. See Results for how much this changes the numbers.
 
 ### Recommended settings
 For a fair comparison, give the baseline the confirm check too (`--confirm_methods lazy sweeps`).
@@ -143,7 +146,7 @@ foreach ($s in 0,1,2) { python -m experiments.run_lazy_adapt_curve h4 --seed $s 
 ## Output
 Every run prints its results and also saves them to `outputs/` (git ignores this folder):
 - `outputs/<runner>_<molecule>_<timestamp>.txt`: everything printed to the console, starting with the arguments used.
-- `outputs/<runner>_<molecule>_<timestamp>.csv`: one row per method (and per bond length for curves), with the energy, error, number of operators, total shots, shots to chemical accuracy, whether chemical accuracy was reached, and the settings used.
+- `outputs/<runner>_<molecule>_<timestamp>.csv`: one row per method (and per bond length for curves), with the energy, error, number of operators, total shots, shots to chemical accuracy, whether chemical accuracy was reached, why ADAPT stopped (`stop_reason`: `gradient_tolerance`, `max_operators` or `confirm_rejections`), and the settings used. With `--state_variance`, `state_shots` and `state_shots_to_chemical_accuracy` are added.
 - `run_vqe` also writes `<...>_energies.csv` with the energy at every optimizer evaluation.
 
 For each point the console shows:
@@ -153,28 +156,32 @@ R = 1.0123 A  error   0.42 mHa  operators  18  shots 1.234e+11  shots to CA 5.67
 then the total shots and the number of points at chemical accuracy (error below 1.6 mHa) for each method.
 
 ## Results
-Three seeds per curve, STO-3G basis, noise 1e-4 Ha per estimate. Hardware noise is `--cnot_error 3e-4 --readout_error 0.01`. "Fewer shots" is the sweeps baseline's total divided by lazy's total, so higher is better.
+Three seeds per curve, STO-3G basis, noise 1e-4 Ha per estimate. Hardware noise is `--cnot_error 3e-4 --readout_error 0.01`. **Both methods use the confirm check** (`--confirm_methods lazy sweeps`). "Fewer shots" is the sweeps baseline's total divided by lazy's total, so higher is better. Each cell gives the diagonal shot model first, then the state-dependent one (`--state_variance`).
 
 | Curve | Points at chemical accuracy (sweeps / lazy) | Mean operators, lazy | Fewer shots, shot noise | Fewer shots, hardware noise |
 |---|---|---|---|---|
-| H4 | 24/27 / 27/27 | 18.5 | 1.5x | 1.4x |
-| LiH (all electrons) | 27/27 / 27/27 | 30.9 | 2.5x | 2.5x |
-| BeH2 | 21/21 / 21/21 | 25.1 | 2.1x | 1.9x |
-| H2O | 21/21 / 21/21 | 30.6 | 2.8x | 2.8x |
-| H6 (tolerance 5e-4) | 15/15 / 15/15 | 145.8 | 3.3x | 4.6x |
-| N2 (tolerance 3e-4, tail sweeps) | 21/21 / 21/21 | 87 | 1.4x | 1.2x |
+| H4 | 24/27 / 27/27 | 18.5 | 1.53x / 1.46x | 1.44x / 1.39x |
+| LiH (all electrons) | 27/27 / 27/27 | 31.0 | 2.55x / 2.51x | 2.56x / 2.51x |
+| BeH2 | 21/21 / 21/21 | 25.1 | 2.14x / 2.08x | 1.92x / 1.87x |
+| H2O | 21/21 / 21/21 | 30.5 | 2.76x / 2.49x | 2.76x / 2.72x |
+| H6 (tolerance 5e-4) | 15/15 / 15/15 | 147.9 | 2.96x / 2.82x | 1.70x / 1.71x |
+| N2 (tolerance 3e-4, tail sweeps) | 21/21 / 21/21 | 83.9 | 1.48x / 1.40x | **0.76x / 0.76x** |
 
-The baseline here is plain sweeps, except for N2, where both methods use the confirm check. On H6, if the baseline also gets the confirm check, lazy is still 2.9x cheaper with shot noise and 2.1x under hardware noise. On N2, lazy also reaches chemical accuracy 1.7x sooner with shot noise.
+On N2, lazy reaches chemical accuracy 1.9x sooner with shot noise, but under hardware noise it uses about 1.3x **more** shots than sweeps (per seed: 0.55x, 0.94x, 1.60x), almost all at the most stretched bonds (see Limitations). H6 under hardware noise varies a lot between seeds (1.35x to 2.10x), because the cost of the deepest circuits dominates the total.
+
+**Effect of the confirm check on its own.** Giving the baseline the check changes its cost by 3% or less on H4, LiH, BeH2 and H2O. On H6 it matters: against a baseline without the check, lazy's saving was 3.3x (shot noise) and 4.6x (hardware noise) in earlier runs, against 2.9x and 2.2x with the check in the same runs. Without the check, lazy on H6 under hardware noise kept adding operators that only looked useful because of noise and used 1.5x **more** shots than sweeps.
+
+**Effect of the shot model.** The diagonal model understates the cost of gradient screens by 1.6x to 3.2x and overstates the cost of energy estimates by up to 6x. Absolute shot counts therefore change a lot, but lazy's saving moves by 10% or less (largest change: H2O with shot noise, 2.76x to 2.49x).
 
 **Main findings**
-- Lazy ADAPT-VQE needs **1.4x to 4.6x fewer shots** than full sweeps on six molecules, with the same or better accuracy.
+- With shot noise, lazy ADAPT-VQE needs **1.4x to 3.0x fewer shots** than full sweeps with the same confirm check, on six molecules, with the same or better accuracy. Under hardware noise it needs 1.4x to 2.7x fewer on five of them, and more on N2.
 - The saving is largest on the 12-qubit molecules with large pools (LiH, H2O, H6), because a lazy screen skips most of the pool.
-- The confirm check was needed to make lazy work on H6 under hardware noise. Without it, lazy kept adding operators that only looked useful because of noise, and it used 1.5x **more** shots than sweeps. With it, lazy uses 4.6x fewer.
+- The confirm check is needed for lazy on H6 under hardware noise.
 
 **Limitations**
-- **Stretched N2 under hardware noise.** One-angle-at-a-time relaxation does not move strongly coupled angles together well, so lazy needs extra operators, and deeper circuits are expensive under gate noise. `--tail_sweeps` fixes this for N2 (lazy then uses 1.2x fewer shots than the baseline), but it lowers savings on the other molecules, so it is off by default.
+- **Stretched N2 under hardware noise.** One-angle-at-a-time relaxation does not move strongly coupled angles together well, so lazy needs extra operators, and deeper circuits are expensive under gate noise. `--tail_sweeps` helps on N2 but does not close the gap: in the latest runs lazy still uses about 1.3x more shots than the baseline there under hardware noise. It lowers savings on the other molecules, so it is off by default.
 - **Very small problems.** For H2 and LiH at a single geometry (4 and 6 qubits), the pool is so small that lazy screening has nothing to skip, and lazy uses about 1.3x more shots.
-- **Simulator only.** Shot counts come from a noise and measurement model, not from real hardware.
+- **Simulator only.** Shot counts come from a noise and measurement model, not from real hardware. The state-dependent model treats readout mitigation approximately (it only rescales coefficients).
 
 ## Related work
 Lazy ADAPT-VQE builds on ADAPT-VQE (Grimsley et al., 2019) and exact one-angle solves (Rotosolve, ExcitationSolve). ExcitationSolve re-optimizes all angles every step, which is our baseline. GGA-VQE freezes old angles, and energy-based ADAPT, Param-ADAPT and HA-ADAPT re-optimize everything and study noiseless runs. None of these re-measure only the stale top of the pool or revisit angles by stale gain.
