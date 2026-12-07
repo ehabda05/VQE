@@ -26,7 +26,11 @@ def lazy_pool_screen(estimator, vector, pool, stale_gradients, excitations, batc
     return fresh
 
 # Gauss-Southwell step: the steepest pool direction is already in the ansatz, so re-solve that angle
-# instead of appending a duplicate, plus every other in-ansatz operator whose measured gradient is above tolerance
+# instead of appending a duplicate, plus every other in-ansatz operator whose measured gradient is above tolerance.
+# Note: the pool gradient is for appending a copy at the end of the circuit, which differs from the existing angle's
+# direction when later operators do not commute with it. If the re-solve cannot lower the energy, the same operator
+# tops the next screen and the copy is appended then (costs one extra screen). Deciding by the re-solve's own fitted
+# gain instead was tested and is worse under noise: on H4 it added ~30x more duplicates and 20-50% more shots
 def gauss_southwell_step(estimator, excitations, angles, energy, best, measured, pool, gains, gradient_tolerance):
     latest_copy = {id(excitation): i for i, excitation in enumerate(excitations)}
 
@@ -108,6 +112,11 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
                 exact_energy(estimator.hamiltonian, excitations, angles, estimator.hf_vector) - exact_ground_energy < CHEMICAL_ACCURACY:
             ca_checkpoint, ops_at_ca = estimator.checkpoint(), len(excitations)
 
+        # Operator cap: stop before measuring anything more, since no operator can be added
+        if len(excitations) >= max_operators:
+            stop_reason = "max_operators"
+            break
+
         vector = prepare_state(excitations, angles, estimator.hf_vector)
         full_screen = not lazy or stale_gradients is None or num_additions % pool_refresh_every == 0 or confirm_with_full_screen or in_tail
 
@@ -127,12 +136,12 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
         confirm_with_full_screen = False
 
         # Practical stop: the largest pool gradient is below tolerance (lazy runs confirm once more with a full screen)
-        if measured[best] < gradient_tolerance or len(excitations) >= max_operators:
+        if measured[best] < gradient_tolerance:
             if lazy and excitations and not stop_confirmed:
                 stop_confirmed = True
                 confirm_with_full_screen = True
                 continue
-            stop_reason = "max_operators" if len(excitations) >= max_operators else "gradient_tolerance"
+            stop_reason = "gradient_tolerance"
             break
 
         stop_confirmed = False

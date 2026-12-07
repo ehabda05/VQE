@@ -48,9 +48,13 @@ save_console_output(output_path)
 jitter_rng = np.random.default_rng(1000 + args.seed)
 bond_lengths = [round(d + jitter_rng.uniform(-args.jitter, args.jitter), 4) for d in config["bond_lengths"]]
 
-# Prepare the Hamiltonian, Hartree-Fock state, excitation pool and shot model at every bond length
-points = []
-for distance in bond_lengths:
+rows = []
+lines = {method: [] for method in args.methods}
+totals = {method: {"shots": 0.0, "state_shots": 0.0, "solved": 0} for method in args.methods}
+
+# One bond length at a time: prepare the Hamiltonian, Hartree-Fock state, pool and shot models, then run every method
+# with the same noise seed. Points are prepared one by one so the state shot model (large) is freed after each point
+for i, distance in enumerate(bond_lengths):
     problem, mapper, q_hamiltonian, _ = prepare_problem(
         molecule=config["builder"](distance),
         active_electrons=config["active_electrons"],
@@ -62,16 +66,9 @@ for distance in bond_lengths:
     pool = build_gsd_pool(problem, mapper, sector)
     shot_model = ShotModel(q_hamiltonian, pool, readout_error=args.readout_error)
     state_shot_model = StateShotModel(q_hamiltonian, pool, sector, args.readout_error) if args.state_variance else None
-    points.append((distance, hamiltonian, hf_vector, pool, shot_model, state_shot_model, solve_exact_in_sector(hamiltonian)))
+    exact = solve_exact_in_sector(hamiltonian)
 
-rows = []
-
-# Run each method on every bond length, with the same noise seed per point for every method
-for method in args.methods:
-    print(f"\n========== {args.curve.upper()} {method} (seed {args.seed}) ==========")
-    total_shots, total_state_shots, solved = 0.0, 0.0, 0
-
-    for i, (distance, hamiltonian, hf_vector, pool, shot_model, state_shot_model, exact) in enumerate(points):
+    for method in args.methods:
         estimator = NoisyEstimator(hamiltonian, hf_vector, noise=args.noise, cnot_error=args.cnot_error,
                                    rng=np.random.default_rng([args.seed, i, 7]), state_shot_model=state_shot_model)
         result = run_lazy_adapt(estimator, pool, exact, method=method, max_operators=args.max_operators,
@@ -82,14 +79,17 @@ for method in args.methods:
         shots_to_ca = estimator.total_shots(shot_model, result["ca_checkpoint"]) if result["ca_checkpoint"] else None
         state_shots = estimator.total_state_shots()
         state_shots_to_ca = estimator.total_state_shots(result["ca_checkpoint"]) if result["ca_checkpoint"] else None
-        total_shots = total_shots + shots if shots is not None else None
-        total_state_shots = total_state_shots + state_shots if state_shots is not None else None
-        solved += result["error"] < CHEMICAL_ACCURACY
+        total = totals[method]
+        total["shots"] = total["shots"] + shots if shots is not None and total["shots"] is not None else None
+        total["state_shots"] = total["state_shots"] + state_shots if state_shots is not None and total["state_shots"] is not None else None
+        total["solved"] += result["error"] < CHEMICAL_ACCURACY
 
-        print(f"R = {distance:.4f} A  error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
-              f"shots {format_shots(shots)}  shots to CA " + (format_shots(shots_to_ca) if result["ca_checkpoint"] else "not reached") +
-              (f"  state-dependent shots {format_shots(state_shots)}" if state_shots is not None else "") +
-              (f"  stopped by {result['stop_reason']}" if result["stop_reason"] != "gradient_tolerance" else ""))
+        line = (f"R = {distance:.4f} A  error {result['error'] * 1e3:6.2f} mHa  operators {len(result['excitations']):3d}  "
+                f"shots {format_shots(shots)}  shots to CA " + (format_shots(shots_to_ca) if result["ca_checkpoint"] else "not reached") +
+                (f"  state-dependent shots {format_shots(state_shots)}" if state_shots is not None else "") +
+                (f"  stopped by {result['stop_reason']}" if result["stop_reason"] != "gradient_tolerance" else ""))
+        lines[method].append(line)
+        print(f"[{method}] {line}", flush=True)
         rows.append({
             "curve": args.curve,
             "method": method,
@@ -115,10 +115,17 @@ for method in args.methods:
             "confirm_measurements": result["confirm_measurements"]
         })
 
-    print(f"Total shots: {format_shots(total_shots)}")
-    if total_state_shots is not None:
-        print(f"Total state-dependent shots: {format_shots(total_state_shots)}")
-    print(f"Points at chemical accuracy: {solved}/{len(points)}")
+    del state_shot_model
+
+# Summary per method
+for method in args.methods:
+    print(f"\n========== {args.curve.upper()} {method} (seed {args.seed}) ==========")
+    for line in lines[method]:
+        print(line)
+    print(f"Total shots: {format_shots(totals[method]['shots'])}")
+    if args.state_variance and totals[method]["state_shots"] is not None:
+        print(f"Total state-dependent shots: {format_shots(totals[method]['state_shots'])}")
+    print(f"Points at chemical accuracy: {totals[method]['solved']}/{len(bond_lengths)}")
     print("========================================")
 
 # Save one row per method and bond length as a CSV file
