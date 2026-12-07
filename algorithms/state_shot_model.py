@@ -59,7 +59,9 @@ class GroupOperators:
     # Variance of each group's estimate at the state, for the depolarized state f |psi><psi| + (1 - f) I / d
     # mitigated by dividing by f: (f <O'^2> + (1 - f) sum c'^2 - f^2 <O>^2) / f^2, with O' the readout-mitigated
     # operator and O the ideal one. The diagonal model (sum c'^2 / f^2) is exact for the maximally mixed state; a pure
-    # state adds covariances. Readout approximation: flips damp the cross terms of <O'^2> slightly, which is ignored
+    # state adds covariances. Readout approximation: flips also damp the cross terms of <O'^2> between
+    # different strings, which is ignored. This can matter for one group (ZI - IZ on |00>), but an exact
+    # pairwise check on H4 changed total shots by about 2% and the lazy/sweeps ratio by under 0.5%
     def variances(self, vector, fidelity=1.0):
         applied = (self.matrix @ vector.astype(np.complex64)).astype(np.complex128)
         squared_norm = np.bincount(self.row_group, weights=np.abs(applied) ** 2, minlength=self.num_groups)
@@ -76,7 +78,7 @@ class GroupOperators:
 
 # State-dependent shot costs, in units of shots x eps^2. Same commuting groups and optimal shot allocation as
 # ShotModel, but each group's variance is computed at the measured state, covariances between the jointly
-# measured strings included. Readout noise: the variance added by rescaling is included; the small damping of
+# measured strings included. Readout noise: the variance added by rescaling is included; the damping of
 # cross terms between strings by readout flips is not (an approximation)
 class StateShotModel:
     def __init__(self, qubit_hamiltonian, pool, sector, readout_error=0.0):

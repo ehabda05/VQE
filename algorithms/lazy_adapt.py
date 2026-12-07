@@ -81,13 +81,14 @@ def confirm_pool_gradient(estimator, vector, pool, best, excitations):
 # method="lazy": lazy coordinate sweeps + lazy pool screening (the final configuration)
 # method="sweeps": full sweeps over all angles after every addition and a full pool screen every step (baseline)
 # Both use the practical stop (largest pool gradient below gradient_tolerance) and the Gauss-Southwell duplicate fix.
+# max_duplicate_retries: at most this many Gauss-Southwell re-solves between two additions
 # confirm_additions: re-measure the chosen operator's gradient before adding it (trying up to max_confirm_tries candidates
 # measured above tolerance), and stop after two rejected steps in a row
 # tail_sweeps (lazy only): once the largest pool gradient is below tail_factor * gradient_tolerance, screen the full pool
 # and run full sweeps after every addition, like the baseline (keeps circuits shorter on strongly correlated cases)
 def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient_tolerance=2e-3, max_operators=80,
                    full_sweep_every=5, revisit_factor=0.5, min_revisits=3, pool_batch_size=10, pool_margin=1.5,
-                   pool_refresh_every=5, confirm_additions=True, max_confirm_tries=3, tail_sweeps=False, tail_factor=4.0):
+                   pool_refresh_every=5, confirm_additions=True, max_confirm_tries=3, max_duplicate_retries=10, tail_sweeps=False, tail_factor=4.0):
     lazy = method == "lazy"
     excitations, angles = [], np.zeros(0)
     energy = exact_energy(estimator.hamiltonian, [], [], estimator.hf_vector)
@@ -96,7 +97,7 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
     num_additions = 0
     confirm_with_full_screen = False
     stop_confirmed = False
-    last_gauss_southwell = None
+    last_gauss_southwell, num_retries = None, 0
     ca_checkpoint, ops_at_ca = None, None
     num_rejections = 0
     num_confirm_measurements = 0
@@ -174,13 +175,17 @@ def run_lazy_adapt(estimator, pool, exact_ground_energy, method="lazy", gradient
             best = confirmed
         num_rejections = 0
 
-        # Gauss-Southwell duplicate fix: append a copy only if the same operator tops the screen twice in a row
-        if any(excitation is pool[best] for excitation in excitations) and last_gauss_southwell is not pool[best]:
+        # Gauss-Southwell duplicate fix: re-solve an in-ansatz operator that tops the screen, and append a copy only if
+        # it tops twice in a row. At most max_duplicate_retries re-solves between two additions, so operators that keep
+        # alternating at the top cannot stall the run with repeated screens (after that, the top operator is appended)
+        if any(excitation is pool[best] for excitation in excitations) and last_gauss_southwell is not pool[best] \
+                and num_retries < max_duplicate_retries:
             last_gauss_southwell = pool[best]
+            num_retries += 1
             angles, energy = gauss_southwell_step(estimator, excitations, angles, energy, best, measured, pool, gains, gradient_tolerance)
             continue
 
-        last_gauss_southwell = None
+        last_gauss_southwell, num_retries = None, 0
         excitations = excitations + [pool[best]]
         angles = np.append(angles, 0.0)
         num_additions += 1
